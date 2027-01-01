@@ -1,0 +1,114 @@
+#!/usr/bin/env python3
+"""Concurrent TCP port and latency monitor using the Python standard library."""
+
+from __future__ import annotations
+
+import argparse
+import concurrent.futures
+import json
+import socket
+import time
+from dataclasses import asdict, dataclass
+from datetime import datetime, timezone
+from typing import Iterable
+
+
+@dataclass
+class ProbeResult:
+    name: str
+    host: str
+    port: int
+    status: str  # "UP", "CLOSED", "TIMEOUT", "DNS_ERROR", "ERROR"
+    latency_ms: float | None
+    detail: str
+
+
+def probe_target(name: str, host: str, port: int, timeout: float) -> ProbeResult:
+    start = time.perf_counter()
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            elapsed_ms = round((time.perf_counter() - start) * 1000, 2)
+            return ProbeResult(name, host, port, "UP", elapsed_ms, "TCP handshake ok")
+    except socket.timeout:
+        return ProbeResult(name, host, port, "TIMEOUT", None, f"Timed out after {timeout}s")
+    except socket.gaierror as exc:
+        return ProbeResult(name, host, port, "DNS_ERROR", None, str(exc))
+    except ConnectionRefusedError:
+        elapsed_ms = round((time.perf_counter() - start) * 1000, 2)
+        return ProbeResult(name, host, port, "CLOSED", elapsed_ms, "Connection refused")
+    except OSError as exc:
+        return ProbeResult(name, host, port, "ERROR", None, str(exc))
+
+
+def parse_targets(raw_targets: Iterable[str]) -> list[tuple[str, str, int]]:
+    targets: list[tuple[str, str, int]] = []
+    for item in raw_targets:
+        # Format: label=host:port or host:port
+        if "=" in item:
+            label, addr = item.split("=", 1)
+        else:
+            label, addr = item, item
+        host, port_str = addr.rsplit(":", 1)
+        targets.append((label, host, int(port_str)))
+    return targets
+
+
+def print_report(results: list[ProbeResult], warn_ms: float) -> None:
+    print(f"{'TARGET':<22} {'ENDPOINT':<24} {'STATUS':<10} {'RTT (ms)':<10} DETAIL")
+    print("-" * 88)
+    for r in results:
+        endpoint = f"{r.host}:{r.port}"
+        rtt = "-" if r.latency_ms is None else f"{r.latency_ms:.2f}"
+        flag = ""
+        if r.status == "UP" and r.latency_ms is not None and r.latency_ms > warn_ms:
+            flag = " [SLOW]"
+        print(f"{r.name:<22} {endpoint:<24} {r.status:<10} {rtt:<10} {r.detail}{flag}")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Probe TCP endpoints and measure RTT.")
+    parser.add_argument(
+        "targets",
+        nargs="*",
+        default=[
+            "dns-udp-check=1.1.1.1:53",
+            "cloudflare-https=1.1.1.1:443",
+            "google-https=8.8.8.8:443",
+        ],
+        help="Targets as [label=]host:port",
+    )
+    parser.add_argument("--timeout", type=float, default=2.0, help="Socket timeout in seconds")
+    parser.add_argument("--workers", type=int, default=16, help="Max concurrent probes")
+    parser.add_argument("--warn-ms", type=float, default=250.0, help="Latency warning threshold")
+    parser.add_argument("--json-out", type=str, default="", help="Optional path to save JSON report")
+    args = parser.parse_args()
+
+    parsed = parse_targets(args.targets)
+    results: list[ProbeResult] = []
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=args.workers) as pool:
+        future_map = {
+            pool.submit(probe_target, name, host, port, args.timeout): (name, host, port)
+            for name, host, port in parsed
+        }
+        for future in concurrent.futures.as_completed(future_map):
+            results.append(future.result())
+
+    results.sort(key=lambda r: (r.name, r.host, r.port))
+    print_report(results, args.warn_ms)
+
+    if args.json_out:
+        payload = {
+            "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+            "warn_threshold_ms": args.warn_ms,
+            "results": [asdict(r) for r in results],
+        }
+        with open(args.json_out, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh, indent=2)
+        print(f"\nSaved JSON report to {args.json_out}")
+
+    return 0 if all(r.status == "UP" for r in results) else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
