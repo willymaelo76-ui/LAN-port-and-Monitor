@@ -1,0 +1,473 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>NetWatch NOC — Network Monitoring Dashboard</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+  <style>
+    body { background-color: #0b0f19; color: #e2e8f0; font-family: ui-sans-serif, system-ui, -apple-system, sans-serif; }
+    .glass { background: rgba(17, 24, 39, 0.85); border: 1px solid rgba(51, 65, 85, 0.6); }
+    .pulse-dot { animation: pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite; }
+    @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.4; } }
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-track { background: #0f172a; }
+    ::-webkit-scrollbar-thumb { background: #334155; border-radius: 3px; }
+  </style>
+</head>
+<body class="min-h-screen flex">
+
+  <!-- Sidebar -->
+  <aside class="w-60 glass border-r border-slate-800 flex flex-col justify-between p-4 hidden md:flex">
+    <div>
+      <div class="flex items-center gap-2.5 px-2 mb-8">
+        <div class="w-8 h-8 rounded-lg bg-cyan-500/20 border border-cyan-500/40 flex items-center justify-center text-cyan-400 font-bold">NW</div>
+        <div>
+          <h1 class="font-bold text-sm tracking-wide text-white">NetWatch NOC</h1>
+          <p class="text-[11px] text-emerald-400 flex items-center gap-1">
+            <span class="w-1.5 h-1.5 rounded-full bg-emerald-400 pulse-dot"></span> Live Telemetry
+          </p>
+        </div>
+      </div>
+
+      <nav class="space-y-1 text-sm" id="nav-links">
+        <button data-view="overview" class="nav-btn w-full flex items-center gap-3 px-3 py-2 rounded-lg bg-cyan-500/15 text-cyan-300 font-medium">
+          <span>📊</span> Overview
+        </button>
+        <button data-view="nodes" class="nav-btn w-full flex items-center gap-3 px-3 py-2 rounded-lg text-slate-400 hover:bg-slate-800/70 hover:text-slate-200">
+          <span>🖥️</span> Devices & Nodes
+        </button>
+        <button data-view="alerts" class="nav-btn w-full flex items-center gap-3 px-3 py-2 rounded-lg text-slate-400 hover:bg-slate-800/70 hover:text-slate-200 justify-between">
+          <span class="flex items-center gap-3"><span>🚨</span> Alerts</span>
+          <span id="alert-badge" class="text-[11px] px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-400 font-semibold">3</span>
+        </button>
+        <button data-view="settings" class="nav-btn w-full flex items-center gap-3 px-3 py-2 rounded-lg text-slate-400 hover:bg-slate-800/70 hover:text-slate-200">
+          <span>⚙️</span> Settings
+        </button>
+      </nav>
+    </div>
+
+    <div class="text-xs text-slate-500 border-t border-slate-800 pt-3 px-2">
+      <div>Refresh: <span id="sidebar-rate" class="text-slate-300">2s</span></div>
+      <div id="clock" class="mt-1 font-mono text-slate-400">--:--:--</div>
+    </div>
+  </aside>
+
+  <!-- Main Content -->
+  <main class="flex-1 flex flex-col min-w-0">
+    <!-- Topbar -->
+    <header class="glass border-b border-slate-800 px-6 py-3.5 flex items-center justify-between">
+      <div>
+        <h2 id="view-title" class="text-lg font-semibold text-white">Network Overview</h2>
+        <p class="text-xs text-slate-400">Global Core Infrastructure • Real-time Monitoring</p>
+      </div>
+      <div class="flex items-center gap-3">
+        <button id="toggle-live" class="px-3 py-1.5 rounded-lg text-xs font-medium bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 hover:bg-emerald-500/25 transition">
+          ● Live Feed: ON
+        </button>
+      </div>
+    </header>
+
+    <!-- View: Overview -->
+    <section id="view-overview" class="view-section p-6 space-y-6">
+      <!-- KPI Cards -->
+      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div class="glass rounded-xl p-4">
+          <p class="text-xs text-slate-400">Throughput (Inbound)</p>
+          <div class="flex items-baseline justify-between mt-1">
+            <span id="kpi-throughput" class="text-2xl font-bold text-white font-mono">4.82 Gbps</span>
+            <span class="text-xs text-emerald-400">+3.1%</span>
+          </div>
+        </div>
+        <div class="glass rounded-xl p-4">
+          <p class="text-xs text-slate-400">Avg Latency</p>
+          <div class="flex items-baseline justify-between mt-1">
+            <span id="kpi-latency" class="text-2xl font-bold text-white font-mono">14.2 ms</span>
+            <span class="text-xs text-cyan-400">Stable</span>
+          </div>
+        </div>
+        <div class="glass rounded-xl p-4">
+          <p class="text-xs text-slate-400">Packet Loss</p>
+          <div class="flex items-baseline justify-between mt-1">
+            <span id="kpi-loss" class="text-2xl font-bold text-white font-mono">0.04%</span>
+            <span class="text-xs text-emerald-400">Optimal</span>
+          </div>
+        </div>
+        <div class="glass rounded-xl p-4">
+          <p class="text-xs text-slate-400">Active Nodes</p>
+          <div class="flex items-baseline justify-between mt-1">
+            <span id="kpi-nodes" class="text-2xl font-bold text-white font-mono">5 / 6</span>
+            <span class="text-xs text-amber-400">1 Degraded</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Charts -->
+      <div class="grid grid-cols-1 lg:grid-cols-3 gap-4">
+        <div class="glass rounded-xl p-4 lg:col-span-2">
+          <div class="flex items-center justify-between mb-3">
+            <h3 class="text-sm font-semibold text-white">Real-Time Bandwidth (Gbps)</h3>
+            <div class="flex gap-3 text-xs text-slate-400">
+              <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-cyan-400"></span> Inbound</span>
+              <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-violet-400"></span> Outbound</span>
+            </div>
+          </div>
+          <div class="h-64"><canvas id="bandwidthChart"></canvas></div>
+        </div>
+
+        <div class="glass rounded-xl p-4">
+          <h3 class="text-sm font-semibold text-white mb-3">Latency Distribution (ms)</h3>
+          <div class="h-64"><canvas id="latencyChart"></canvas></div>
+        </div>
+      </div>
+
+      <!-- Quick Node Table -->
+      <div class="glass rounded-xl overflow-hidden">
+        <div class="px-4 py-3 border-b border-slate-800 flex items-center justify-between">
+          <h3 class="text-sm font-semibold text-white">Core Nodes</h3>
+          <button onclick="switchView('nodes')" class="text-xs text-cyan-400 hover:underline">View all →</button>
+        </div>
+        <div class="overflow-x-auto">
+          <table class="w-full text-sm text-left">
+            <thead class="text-xs text-slate-400 bg-slate-900/60">
+              <tr>
+                <th class="px-4 py-2.5">Hostname</th>
+                <th class="px-4 py-2.5">IP Address</th>
+                <th class="px-4 py-2.5">Status</th>
+                <th class="px-4 py-2.5">CPU</th>
+                <th class="px-4 py-2.5">Latency</th>
+                <th class="px-4 py-2.5 text-right">Action</th>
+              </tr>
+            </thead>
+            <tbody id="overview-nodes-body" class="divide-y divide-slate-800/70"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- View: Nodes -->
+    <section id="view-nodes" class="view-section p-6 hidden space-y-4">
+      <div class="glass rounded-xl overflow-hidden">
+        <div class="px-4 py-3 border-b border-slate-800">
+          <h3 class="text-sm font-semibold text-white">All Managed Devices</h3>
+        </div>
+        <div class="overflow-x-auto">
+          <table class="w-full text-sm text-left">
+            <thead class="text-xs text-slate-400 bg-slate-900/60">
+              <tr>
+                <th class="px-4 py-2.5">Hostname</th>
+                <th class="px-4 py-2.5">Role</th>
+                <th class="px-4 py-2.5">IP Address</th>
+                <th class="px-4 py-2.5">Status</th>
+                <th class="px-4 py-2.5">CPU</th>
+                <th class="px-4 py-2.5">Memory</th>
+                <th class="px-4 py-2.5">Latency</th>
+                <th class="px-4 py-2.5 text-right">Diagnostics</th>
+              </tr>
+            </thead>
+            <tbody id="all-nodes-body" class="divide-y divide-slate-800/70"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- View: Alerts -->
+    <section id="view-alerts" class="view-section p-6 hidden space-y-4">
+      <div class="glass rounded-xl p-4">
+        <div class="flex items-center justify-between mb-4">
+          <h3 class="text-sm font-semibold text-white">Active Alerts</h3>
+          <button onclick="clearAllAlerts()" class="text-xs text-slate-400 hover:text-white">Acknowledge All</button>
+        </div>
+        <div id="alerts-list" class="space-y-3"></div>
+      </div>
+    </section>
+
+    <!-- View: Settings -->
+    <section id="view-settings" class="view-section p-6 hidden">
+      <div class="glass rounded-xl p-6 max-w-lg space-y-5">
+        <h3 class="text-sm font-semibold text-white">Telemetry Settings</h3>
+        <div>
+          <label class="block text-xs text-slate-400 mb-1.5">Polling Interval</label>
+          <select id="polling-select" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white">
+            <option value="1000">1 second (High)</option>
+            <option value="2000" selected>2 seconds (Default)</option>
+            <option value="5000">5 seconds (Low)</option>
+          </select>
+        </div>
+        <div class="text-xs text-slate-500">
+          Changes apply immediately to the simulated live telemetry stream.
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Ping / Inspection Modal -->
+  <div id="ping-modal" class="fixed inset-0 bg-black/70 backdrop-blur-sm hidden items-center justify-center p-4 z-50">
+    <div class="glass rounded-xl w-full max-w-md p-5 space-y-4">
+      <div class="flex items-center justify-between">
+        <div>
+          <h3 id="modal-title" class="font-semibold text-white">Ping Diagnostics</h3>
+          <p id="modal-subtitle" class="text-xs text-slate-400 font-mono">10.0.0.1</p>
+        </div>
+        <button onclick="closeModal()" class="text-slate-400 hover:text-white text-lg">&times;</button>
+      </div>
+      <div id="ping-output" class="bg-slate-950 border border-slate-800 rounded-lg p-3 font-mono text-xs text-emerald-400 h-40 overflow-y-auto space-y-1"></div>
+      <div class="flex justify-end gap-2">
+        <button onclick="runPingTest()" class="px-3 py-1.5 rounded-lg bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 text-xs font-medium hover:bg-cyan-500/30">Run Ping</button>
+        <button onclick="closeModal()" class="px-3 py-1.5 rounded-lg bg-slate-800 text-slate-300 text-xs font-medium hover:bg-slate-700">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    // State
+    let isLive = true;
+    let pollMs = 2000;
+    let pollTimer = null;
+    let activeNode = null;
+
+    const nodes = [
+      { id: 1, name: 'core-rtr-01', role: 'Core Router', ip: '10.0.0.1', status: 'Online', cpu: 34, mem: 52, latency: 8.4 },
+      { id: 2, name: 'edge-fw-01', role: 'Firewall', ip: '10.0.0.2', status: 'Online', cpu: 61, mem: 68, latency: 11.2 },
+      { id: 3, name: 'dist-sw-east', role: 'Switch', ip: '10.0.1.10', status: 'Degraded', cpu: 88, mem: 79, latency: 42.6 },
+      { id: 4, name: 'dist-sw-west', role: 'Switch', ip: '10.0.1.11', status: 'Online', cpu: 27, mem: 44, latency: 9.1 },
+      { id: 5, name: 'dns-srv-01', role: 'DNS Server', ip: '10.0.2.53', status: 'Online', cpu: 19, mem: 38, latency: 5.3 },
+      { id: 6, name: 'vpn-gw-01', role: 'VPN Gateway', ip: '10.0.3.1', status: 'Online', cpu: 45, mem: 61, latency: 18.7 },
+    ];
+
+    let alerts = [
+      { id: 1, severity: 'critical', node: 'dist-sw-east', msg: 'High CPU utilization (88%) detected on uplink interface.', time: '2m ago' },
+      { id: 2, severity: 'warning', node: 'dist-sw-east', msg: 'Elevated latency spike (>40ms) observed.', time: '5m ago' },
+      { id: 3, severity: 'info', node: 'edge-fw-01', msg: 'Scheduled signature database update completed.', time: '18m ago' },
+    ];
+
+    // Charts
+    const labels = Array.from({ length: 12 }, (_, i) => `-${(11 - i) * 2}s`);
+    const inboundData = Array.from({ length: 12 }, () => +(3.5 + Math.random() * 2).toFixed(2));
+    const outboundData = Array.from({ length: 12 }, () => +(2.1 + Math.random() * 1.6).toFixed(2));
+
+    const bwChart = new Chart(document.getElementById('bandwidthChart'), {
+      type: 'line',
+      data: {
+        labels,
+        datasets: [
+          { label: 'Inbound', data: inboundData, borderColor: '#22d3ee', backgroundColor: 'rgba(34,211,238,0.1)', fill: true, tension: 0.35, pointRadius: 2 },
+          { label: 'Outbound', data: outboundData, borderColor: '#a78bfa', backgroundColor: 'rgba(167,139,250,0.08)', fill: true, tension: 0.35, pointRadius: 2 },
+        ],
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        plugins: { legend: { display: false } },
+        scales: {
+          x: { grid: { color: 'rgba(51,65,85,0.3)' }, ticks: { color: '#94a3b8', font: { size: 10 } } },
+          y: { grid: { color: 'rgba(51,65,85,0.3)' }, ticks: { color: '#94a3b8', font: { size: 10 } }, beginAtZero: true },
+        },
+      },
+    });
+
+    const latChart = new Chart(document.getElementById('latencyChart'), {
+      type: 'bar',
+      data: {
+        labels: nodes.map(n => n.name),
+        datasets: [{
+          data: nodes.map(n => n.latency),
+          backgroundColor: nodes.map(n => n.status === 'Degraded' ? '#f59e0b' : '#22d3ee'),
+          borderRadius: 6,
+        }],
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        plugins: { legend: { display: false } },
+        scales: {
+          x: { grid: { display: false }, ticks: { color: '#94a3b8', font: { size: 9 } } },
+          y: { grid: { color: 'rgba(51,65,85,0.3)' }, ticks: { color: '#94a3b8', font: { size: 10 } }, beginAtZero: true },
+        },
+      },
+    });
+
+    // Renderers
+    function statusBadge(status) {
+      if (status === 'Online') return `<span class="px-2 py-0.5 rounded-full text-[11px] bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">Online</span>`;
+      return `<span class="px-2 py-0.5 rounded-full text-[11px] bg-amber-500/15 text-amber-400 border border-amber-500/30">Degraded</span>`;
+    }
+
+    function renderTables() {
+      document.getElementById('overview-nodes-body').innerHTML = nodes.map(n => `
+        <tr class="hover:bg-slate-800/40">
+          <td class="px-4 py-2.5 font-medium text-white">${n.name}</td>
+          <td class="px-4 py-2.5 font-mono text-xs text-slate-400">${n.ip}</td>
+          <td class="px-4 py-2.5">${statusBadge(n.status)}</td>
+          <td class="px-4 py-2.5 font-mono text-xs">${n.cpu}%</td>
+          <td class="px-4 py-2.5 font-mono text-xs">${n.latency} ms</td>
+          <td class="px-4 py-2.5 text-right">
+            <button onclick="openPing(${n.id})" class="text-xs text-cyan-400 hover:underline">Ping</button>
+          </td>
+        </tr>
+      `).join('');
+
+      document.getElementById('all-nodes-body').innerHTML = nodes.map(n => `
+        <tr class="hover:bg-slate-800/40">
+          <td class="px-4 py-2.5 font-medium text-white">${n.name}</td>
+          <td class="px-4 py-2.5 text-xs text-slate-400">${n.role}</td>
+          <td class="px-4 py-2.5 font-mono text-xs text-slate-400">${n.ip}</td>
+          <td class="px-4 py-2.5">${statusBadge(n.status)}</td>
+          <td class="px-4 py-2.5 font-mono text-xs">${n.cpu}%</td>
+          <td class="px-4 py-2.5 font-mono text-xs">${n.mem}%</td>
+          <td class="px-4 py-2.5 font-mono text-xs">${n.latency} ms</td>
+          <td class="px-4 py-2.5 text-right">
+            <button onclick="openPing(${n.id})" class="px-2.5 py-1 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 text-xs hover:bg-cyan-500/25">Inspect</button>
+          </td>
+        </tr>
+      `).join('');
+    }
+
+    function renderAlerts() {
+      const badge = document.getElementById('alert-badge');
+      badge.textContent = alerts.length;
+      badge.classList.toggle('hidden', alerts.length === 0);
+
+      const list = document.getElementById('alerts-list');
+      if (!alerts.length) {
+        list.innerHTML = `<p class="text-sm text-slate-400 py-6 text-center">All clear — no active alerts.</p>`;
+        return;
+      }
+      list.innerHTML = alerts.map(a => {
+        const color = a.severity === 'critical' ? 'border-rose-500/40 bg-rose-500/10' : a.severity === 'warning' ? 'border-amber-500/40 bg-amber-500/10' : 'border-cyan-500/30 bg-cyan-500/5';
+        return `
+          <div class="border ${color} rounded-lg p-3.5 flex items-start justify-between gap-3">
+            <div>
+              <div class="flex items-center gap-2">
+                <span class="text-xs uppercase font-bold tracking-wider">${a.severity}</span>
+                <span class="text-xs text-slate-400 font-mono">• ${a.node} • ${a.time}</span>
+              </div>
+              <p class="text-sm text-slate-200 mt-1">${a.msg}</p>
+            </div>
+            <button onclick="dismissAlert(${a.id})" class="text-xs text-slate-400 hover:text-white shrink-0">Acknowledge</button>
+          </div>
+        `;
+      }).join('');
+    }
+
+    function dismissAlert(id) {
+      alerts = alerts.filter(a => a.id !== id);
+      renderAlerts();
+    }
+
+    function clearAllAlerts() {
+      alerts = [];
+      renderAlerts();
+    }
+
+    // Telemetry Tick
+    function tick() {
+      if (!isLive) return;
+      const inVal = +(3.6 + Math.random() * 2.2).toFixed(2);
+      const outVal = +(2.0 + Math.random() * 1.8).toFixed(2);
+
+      bwChart.data.datasets[0].data.shift();
+      bwChart.data.datasets[0].data.push(inVal);
+      bwChart.data.datasets[1].data.shift();
+      bwChart.data.datasets[1].data.push(outVal);
+      bwChart.update('none');
+
+      nodes.forEach(n => {
+        const delta = Math.floor(Math.random() * 7) - 3;
+        n.cpu = Math.min(98, Math.max(8, n.cpu + delta));
+        const latBase = n.status === 'Degraded' ? 40 : 10;
+        n.latency = +(latBase + Math.random() * 8).toFixed(1);
+      });
+
+      const avgLat = (nodes.reduce((s, n) => s + n.latency, 0) / nodes.length).toFixed(1);
+      document.getElementById('kpi-throughput').textContent = `${inVal.toFixed(2)} Gbps`;
+      document.getElementById('kpi-latency').textContent = `${avgLat} ms`;
+      document.getElementById('kpi-loss').textContent = `${(Math.random() * 0.08).toFixed(2)}%`;
+
+      latChart.data.datasets[0].data = nodes.map(n => n.latency);
+      latChart.update('none');
+      renderTables();
+    }
+
+    function startPolling() {
+      if (pollTimer) clearInterval(pollTimer);
+      pollTimer = setInterval(tick, pollMs);
+    }
+
+    // Navigation
+    function switchView(name) {
+      document.querySelectorAll('.view-section').forEach(el => el.classList.add('hidden'));
+      document.getElementById(`view-${name}`).classList.remove('hidden');
+
+      const titles = { overview: 'Network Overview', nodes: 'Devices & Nodes', alerts: 'Alerts & Events', settings: 'Settings' };
+      document.getElementById('view-title').textContent = titles[name];
+
+      document.querySelectorAll('.nav-btn').forEach(btn => {
+        const active = btn.dataset.view === name;
+        btn.className = active
+          ? 'nav-btn w-full flex items-center gap-3 px-3 py-2 rounded-lg bg-cyan-500/15 text-cyan-300 font-medium justify-between'
+          : 'nav-btn w-full flex items-center gap-3 px-3 py-2 rounded-lg text-slate-400 hover:bg-slate-800/70 hover:text-slate-200 justify-between';
+      });
+    }
+
+    document.querySelectorAll('.nav-btn').forEach(btn => {
+      btn.addEventListener('click', () => switchView(btn.dataset.view));
+    });
+
+    // Live Toggle
+    document.getElementById('toggle-live').addEventListener('click', (e) => {
+      isLive = !isLive;
+      e.target.textContent = isLive ? '● Live Feed: ON' : '○ Live Feed: PAUSED';
+      e.target.className = isLive
+        ? 'px-3 py-1.5 rounded-lg text-xs font-medium bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 hover:bg-emerald-500/25 transition'
+        : 'px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-800 text-slate-300 border border-slate-700 hover:bg-slate-700 transition';
+    });
+
+    // Settings
+    document.getElementById('polling-select').addEventListener('change', (e) => {
+      pollMs = Number(e.target.value);
+      document.getElementById('sidebar-rate').textContent = `${pollMs / 1000}s`;
+      startPolling();
+    });
+
+    // Modal
+    function openPing(id) {
+      activeNode = nodes.find(n => n.id === id);
+      document.getElementById('modal-title').textContent = `Diagnostics: ${activeNode.name}`;
+      document.getElementById('modal-subtitle').textContent = `${activeNode.role} • ${activeNode.ip}`;
+      document.getElementById('ping-output').innerHTML = '';
+      document.getElementById('ping-modal').classList.remove('hidden');
+      document.getElementById('ping-modal').classList.add('flex');
+      runPingTest();
+    }
+
+    function closeModal() {
+      document.getElementById('ping-modal').classList.add('hidden');
+      document.getElementById('ping-modal').classList.remove('flex');
+    }
+
+    function runPingTest() {
+      if (!activeNode) return;
+      const out = document.getElementById('ping-output');
+      out.innerHTML = `<div class="text-slate-400">PING ${activeNode.ip} (${activeNode.name}) 56 data bytes:</div>`;
+      for (let i = 1; i <= 4; i++) {
+        setTimeout(() => {
+          const rtt = (activeNode.latency + (Math.random() * 4 - 2)).toFixed(2);
+          out.innerHTML += `<div>64 bytes from ${activeNode.ip}: icmp_seq=${i} ttl=64 time=${rtt} ms</div>`;
+          out.scrollTop = out.scrollHeight;
+        }, i * 350);
+      }
+    }
+
+    // Clock & Init
+    setInterval(() => {
+      document.getElementById('clock').textContent = new Date().toLocaleTimeString();
+    }, 1000);
+
+    renderTables();
+    renderAlerts();
+    startPolling();
+  </script>
+</body>
+</html>

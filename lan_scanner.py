@@ -11,6 +11,7 @@ import re
 import socket
 import subprocess
 import time
+import urllib.request
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 
@@ -56,6 +57,16 @@ def detect_local_ipv4_and_cidr() -> tuple[str, str]:
     return local_ip, "192.168.1.0/24"
 
 
+def get_public_ip(timeout: float = 5.0) -> str | None:
+    """Ask an external service (api.ipify.org) which public IP we connect from."""
+    try:
+        with urllib.request.urlopen("https://api.ipify.org", timeout=timeout) as resp:
+            text = resp.read().decode().strip()
+        return str(ipaddress.ip_address(text))
+    except (OSError, ValueError):
+        return None
+
+
 def read_neighbor_table() -> dict[str, str]:
     """Read IP -> MAC mappings from /proc/net/arp or `ip neigh`."""
     neighbors: dict[str, str] = {}
@@ -97,11 +108,38 @@ def probe_port(ip: str, port: int, timeout: float) -> tuple[int, float | None]:
 
 
 def reverse_dns(ip: str) -> str | None:
+    """Try reverse DNS, then mDNS, then NetBIOS."""
     try:
-        host, _, _ = socket.gethostbyaddr(ip)
-        return host
+        return socket.gethostbyaddr(ip)[0]
     except OSError:
-        return None
+        pass
+
+    # mDNS: Linux, Apple devices, many printers
+    try:
+        out = subprocess.check_output(
+            ["avahi-resolve", "-a", ip],
+            text=True, stderr=subprocess.DEVNULL, timeout=2,
+        )
+        parts = out.split()
+        if len(parts) >= 2:
+            return parts[1].rstrip(".")
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+    # NetBIOS: Windows PCs and Samba shares
+    try:
+        out = subprocess.check_output(
+            ["nmblookup", "-A", ip],
+            text=True, stderr=subprocess.DEVNULL, timeout=3,
+        )
+        for line in out.splitlines():
+            m = re.match(r"^\s+(.+?)\s+<00>", line)
+            if m and "<GROUP>" not in line:
+                return m.group(1)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+    return None
 
 
 def parse_ports(raw: str) -> list[int]:
@@ -122,7 +160,7 @@ def parse_ports(raw: str) -> list[int]:
     return sorted(ports)
 
 
-def scan_host(ip: str, ports: list[int], timeout: float, mac: str | None, resolve: bool) -> HostRecord | None:
+def scan_host(ip: str, ports: list[int], timeout: float) -> HostRecord:
     open_ports: list[int] = []
     rtts: list[float] = []
 
@@ -132,21 +170,8 @@ def scan_host(ip: str, ports: list[int], timeout: float, mac: str | None, resolv
             open_ports.append(p)
             rtts.append(rtt)
 
-    sources: list[str] = []
-    if mac:
-        sources.append("arp")
-    if open_ports:
-        sources.append("tcp")
-
-    if not sources:
-        return None
-
-    hostname = reverse_dns(ip) if resolve else None
     return HostRecord(
         ip=ip,
-        mac=mac,
-        hostname=hostname,
-        source=sources,
         open_ports=open_ports,
         min_rtt_ms=round(min(rtts), 2) if rtts else None,
     )
@@ -170,23 +195,30 @@ def main() -> int:
 
     network = ipaddress.ip_network(args.subnet, strict=False)
     ports = parse_ports(args.ports)
-    neighbors = read_neighbor_table()
+
+    public_ip = get_public_ip()
 
     hosts = [str(ip) for ip in network.hosts()]
-    print(f"Local IP: {local_ip} | Subnet: {network} ({len(hosts)} hosts) | Ports: {len(ports)}")
+    print(f"Local IP: {local_ip} | Public IP: {public_ip or 'unavailable'} | Subnet: {network} ({len(hosts)} hosts) | Ports: {len(ports)}")
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=args.workers) as pool:
+        results = list(pool.map(lambda ip: scan_host(ip, ports, args.timeout), hosts))
+
+    # Read AFTER scanning: the connection attempts populate the ARP cache
+    neighbors = read_neighbor_table()
 
     records: list[HostRecord] = []
-    with concurrent.futures.ThreadPoolExecutor(max_workers=args.workers) as pool:
-        futures = {
-            pool.submit(scan_host, ip, ports, args.timeout, neighbors.get(ip), not args.no_dns): ip
-            for ip in hosts
-        }
-        for fut in concurrent.futures.as_completed(futures):
-            rec = fut.result()
-            if rec is not None:
-                records.append(rec)
-
-    records.sort(key=lambda r: tuple(int(x) for x in r.ip.split(".")))
+    for rec in results:
+        rec.mac = neighbors.get(rec.ip)
+        if rec.mac:
+            rec.source.append("arp")
+        if rec.open_ports:
+            rec.source.append("tcp")
+        if not rec.source:
+            continue
+        if not args.no_dns:
+            rec.hostname = reverse_dns(rec.ip)
+        records.append(rec)
 
     print(f"\n{'IP':<16} {'MAC':<18} {'RTT(ms)':<9} {'OPEN PORTS':<26} HOSTNAME")
     print("-" * 96)
@@ -203,6 +235,7 @@ def main() -> int:
         payload = {
             "timestamp_utc": datetime.now(timezone.utc).isoformat(),
             "local_ip": local_ip,
+            "public_ip": public_ip,
             "subnet": str(network),
             "ports_scanned": ports,
             "hosts": [asdict(r) for r in records],
